@@ -1,4 +1,4 @@
-"""Agent 3 — Guidance & KPI Agent.
+"""Agent 3: Guidance & KPI Agent.
 
 Reads the transcript like an equity analyst and extracts every forward-looking
 guidance item, every operating KPI, and every checkable claim management made
@@ -20,6 +20,8 @@ Rules:
   Tag each claim with metric in: revenue, gross_profit, gross_margin, operating_income, operating_margin,
   net_income, net_margin, eps_diluted, operating_cash_flow, free_cash_flow, capex, rnd, other.
   Mark basis as "GAAP", "non-GAAP", or "unclear" (adjusted / non-GAAP / excluding items => non-GAAP).
+  If a speaker says anywhere in the call how a claimed figure is defined (for example that capital expenditures
+  include finance leases, or that growth is in constant currency), put that in "definition" in their words. Otherwise null.
 - Express numbers as plain numbers in the stated unit (e.g. 35.1 with unit "USD billions", 42.5 with unit "%").
 """
 
@@ -33,7 +35,7 @@ Return JSON:
   "kpis": [{{"name": str, "value": number|null, "unit": str, "change": str|null, "quote": str}}],
   "claims": [{{"claim": str, "metric": str, "stated_value": number|null, "unit": str,
                "comparison": "yoy"|"qoq"|"record"|"absolute"|"other", "basis": "GAAP"|"non-GAAP"|"unclear",
-               "speaker": str, "quote": str}}],
+               "definition": str|null, "speaker": str, "quote": str}}],
   "strategic_themes": [{{"theme": str, "detail": str}}]   // 3-6 themes management emphasized
 }}
 
@@ -47,15 +49,14 @@ ANALYST Q&A:
 
 class GuidanceAgent(Agent):
     name = "Guidance & KPI Agent"
-    icon = "🎯"
     role = "Extracts forward guidance, operating KPIs, and checkable management claims"
     reads = ("transcript",)
     writes = ("guidance",)
-    requires = ("transcript",)  # hard dependencies; anything else in `reads` is optional
+    requires = ("transcript",)  # hard dependencies (anything else in `reads` is optional)
 
     def run(self, inputs: dict) -> dict:
         t = inputs["transcript"]
-        self.log("Reading prepared remarks and Q&A for guidance, KPIs and claims…")
+        self.log("Reading prepared remarks and Q&A for guidance, KPIs and claims")
         out = self.llm.json(
             SYSTEM,
             PROMPT.format(company=t["company"], period=t["fiscal_period"],
