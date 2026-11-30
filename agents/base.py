@@ -12,7 +12,6 @@ from typing import Callable
 
 class Agent:
     name: str = "Agent"
-    icon: str = "🤖"
     role: str = ""
     reads: tuple[str, ...] = ()
     writes: tuple[str, ...] = ()

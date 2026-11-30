@@ -1,8 +1,8 @@
-"""Agent 4 — Tone Agent.
+"""Agent 4: Tone Agent.
 
 Two layers:
 1. A quantitative lexicon pass (Python) that counts hedging and confidence language
-   per 1,000 words in prepared remarks vs. Q&A — scripted remarks vs. live answers.
+   per 1,000 words in prepared remarks vs. Q&A (scripted remarks vs. live answers).
 2. An LLM pass that scores sentiment by theme and flags evasive answers to analysts.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ CONFIDENT = ["record", "strong", "strength", "confident", "accelerat", "exceeded
              "robust", "best ever", "all-time", "beat", "excited", "tremendous", "exceptional"]
 
 SYSTEM = """You are the Tone Agent in an earnings-call analysis pipeline. You analyze HOW management
-communicates, not what the numbers are. Be specific and evidence-based; cite short verbatim quotes
+communicates, not what the numbers are. Be specific and evidence-based. Cite short verbatim quotes
 (under 20 words). Scores run from -1.0 (very negative) to +1.0 (very positive).
 An "evasive answer" is one where an executive does not directly answer an analyst's question
 (pivots, gives a non-answer, declines to quantify, or answers a different question)."""
@@ -69,17 +69,16 @@ def lexicon_rates(text: str) -> dict:
 
 class ToneAgent(Agent):
     name = "Tone Agent"
-    icon = "🧭"
     role = "Scores management sentiment and flags hedging and evasive answers"
     reads = ("transcript",)
     writes = ("tone",)
-    requires = ("transcript",)  # hard dependencies; anything else in `reads` is optional
+    requires = ("transcript",)  # hard dependencies (anything else in `reads` is optional)
 
     def run(self, inputs: dict) -> dict:
         t = inputs["transcript"]
         lp, lq = lexicon_rates(t["prepared"]), lexicon_rates(t["qa"] or " ")
         self.log(f"Lexicon pass: hedging {lp['hedge_per_k']:.1f}/1k words scripted vs "
-                 f"{lq['hedge_per_k']:.1f}/1k in Q&A. Running sentiment model…")
+                 f"{lq['hedge_per_k']:.1f}/1k in Q&A. Running sentiment model")
         out = self.llm.json(
             SYSTEM,
             PROMPT.format(company=t["company"], period=t["fiscal_period"],
@@ -91,6 +90,6 @@ class ToneAgent(Agent):
         out["lexicon"] = {"prepared": lp, "qa": lq}
         for k in ("themes", "evasive_answers", "red_flags", "green_flags"):
             out.setdefault(k, [])
-        self.log(f"Tone: {out.get('confidence_label', '?')} (score {out.get('overall_score', 0):+.2f}); "
+        self.log(f"Tone: {out.get('confidence_label', '?')} (score {out.get('overall_score', '?')}), "
                  f"{len(out['evasive_answers'])} evasive answers flagged")
         return {"tone": out}

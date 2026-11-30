@@ -1,4 +1,4 @@
-"""Agent 1 — Transcript Agent.
+"""Agent 1: Transcript Agent.
 
 Gets the earnings-call transcript (live from roic.ai, or from the user's upload),
 then uses the LLM to identify who is speaking and where analyst Q&A begins, and
@@ -44,11 +44,10 @@ QA_FALLBACK = re.compile(
 
 class TranscriptAgent(Agent):
     name = "Transcript Agent"
-    icon = "🎙️"
     role = "Fetches the call transcript and splits it into prepared remarks vs. analyst Q&A"
     reads = ("ticker", "exchange", "uploaded_transcript", "which_call")
     writes = ("transcript",)
-    requires = ()  # hard dependencies; anything else in `reads` is optional
+    requires = ()  # hard dependencies (anything else in `reads` is optional)
     critical = True
 
     def run(self, inputs: dict) -> dict:
@@ -67,7 +66,7 @@ class TranscriptAgent(Agent):
         if len(text) < 2000:
             raise RuntimeError("Transcript is too short to analyze (under 2,000 characters)")
         words = len(text.split())
-        self.log(f"Transcript loaded: {words:,} words. Mapping speakers and Q&A…")
+        self.log(f"Transcript loaded: {words:,} words. Mapping speakers and Q&A")
 
         info = self.llm.json(SYSTEM, PROMPT.format(ticker=ticker, text=clip(text, 160_000)), max_tokens=4000)
 
@@ -96,14 +95,16 @@ class TranscriptAgent(Agent):
     @staticmethod
     def _split(text: str, snippet: str | None) -> tuple[str, str]:
         idx = -1
-        if snippet:
+        if snippet and snippet.strip():
             idx = text.find(snippet)
             if idx < 0:  # tolerate whitespace / case differences
                 pat = r"\s+".join(re.escape(w) for w in snippet.split()[:8])
                 m = re.search(pat, text, re.I)
                 idx = m.start() if m else -1
         if idx < 0:
-            m = QA_FALLBACK.search(text)
+            # The operator's opening line often mentions the Q&A session to come, so a match in the
+            # first tenth of the call is not where Q&A starts.
+            m = next((m for m in QA_FALLBACK.finditer(text) if m.start() > len(text) * 0.1), None)
             idx = m.start() if m else -1
         if idx <= 0:
             return text, ""

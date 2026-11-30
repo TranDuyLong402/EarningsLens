@@ -24,6 +24,11 @@ class SlowSec(FakeSec):
     def __init__(self, *a, **k):
         pass
 
+    def companies(self):  # a few made-up listings so the ticker suggestions can be tried
+        return {"NVDA": "NVIDIA CORP", "NVO": "NOVO NORDISK A S", "NVR": "NVR INC", "AAPL": "Apple Inc.", "AAL": "American Airlines Group Inc.",
+                "COST": "COSTCO WHOLESALE CORP /NEW", "COIN": "Coinbase Global, Inc.", "MSFT": "MICROSOFT CORP", "GOOG": "Alphabet Inc.",
+                "STOP": "Test: the whole run fails", "PART": "Test: one agent fails"}
+
     def company_facts(self, cik):
         time.sleep(1.5)
         f = _facts()
@@ -40,6 +45,9 @@ class SlowRoic:
 
     def latest_transcript(self, ticker, exchange=None, which=0):
         time.sleep(1)
+        if ticker == "STOP":  # type STOP as the ticker to see a run that fails outright, and its error popup
+            raise RuntimeError("Fake transcript failure, to test the error popup.")
+        RichFakeLLM.fail_tone = ticker == "PART"  # type PART to see one agent fail while the rest finish
         return {"text": TRANSCRIPT, "period_end_date": "2025-12-31", "fiscal_year": 2025, "fiscal_quarter": 4, "source": "fake"}
 
 
@@ -69,6 +77,8 @@ class RichFakeLLM:
                                {"claim": "Revenue up 13% YoY", "metric": "revenue", "quote": "up 13% year over year", "speaker": "CFO"},
                                {"claim": "Adjusted margin 30%", "metric": "operating_margin", "quote": "adjusted margin of 30%", "speaker": "CFO"}]}
         if "Tone Agent" in system:
+            if getattr(self, "fail_tone", False):
+                raise llm_mod.LLMError("Fake model failure, to test the error popup.")
             return {"overall_score": 0.42, "prepared_score": 0.65, "qa_score": 0.12, "confidence_label": "Confident",
                     "tone_shift": "Fake: confident script, more guarded in Q&A.",
                     "themes": [{"theme": "Demand", "score": 0.7, "note": "fake"}, {"theme": "Margins", "score": -0.3, "note": "fake"},
@@ -83,8 +93,8 @@ class RichFakeLLM:
                                {"claim": "Revenue up 13% YoY", "verdict": "Contradicted", "filed_value": "+21.4% YoY",
                                 "explanation": "Filed growth is 21.4%, not 13%."},
                                {"claim": "Adjusted margin 30%", "verdict": "Non-GAAP", "filed_value": None,
-                                "explanation": "Adjusted figure; no GAAP operating income in evidence."}],
-                    "credibility_score": 68, "summary": "Fake summary for layout testing."}
+                                "explanation": "Adjusted figure, with no GAAP operating income in evidence."}],
+                    "summary": "Fake summary for layout testing."}
         if "Report Agent" in system:
             return {"signal": "Positive", "signal_reason": "Fake reason for layout testing.",
                     "tldr": ["Fake bullet one.", "Fake bullet two.", "Fake bullet three."],
@@ -101,4 +111,5 @@ roic_mod.RoicClient = SlowRoic
 os.environ.setdefault("ANTHROPIC_API_KEY", "fake")
 os.environ.setdefault("ROIC_API_KEY", "fake")
 os.environ.setdefault("SEC_USER_AGENT", "Test test@example.com")
+os.environ.setdefault("CAPTCHA", "off")  # run with CAPTCHA=on to see the captcha step
 runpy.run_path(os.path.join(ROOT, "app.py"), run_name="__main__")

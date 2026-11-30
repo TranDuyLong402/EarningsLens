@@ -11,6 +11,14 @@ BASE = "https://api.roic.ai/v3.0.0"
 EXCHANGE_PREFIX = {"nasdaq": "NASDAQ", "nyse": "NYSE", "cboe": "CBOE", "otc": "OTC"}
 
 
+class Busy(RuntimeError):
+    """roic.ai turned the request away for coming too soon after the last few."""
+
+
+class Missing(RuntimeError):
+    """roic.ai has no company under that exchange and ticker."""
+
+
 class RoicClient:
     def __init__(self, api_key: str, session: requests.Session | None = None):
         if not api_key:
@@ -19,7 +27,16 @@ class RoicClient:
         self.s = session or requests.Session()
 
     def _get(self, path: str, **params) -> dict:
-        r = self.s.get(BASE + path, params={"apikey": self.key, **params}, timeout=30)
+        try:
+            r = self.s.get(BASE + path, params={"apikey": self.key, **params}, timeout=30)
+        except requests.RequestException as e:
+            # requests puts the full URL, API key included, in its error text, so keep that off the screen
+            raise RuntimeError(f"Could not reach roic.ai ({type(e).__name__})") from None
+        if r.status_code == 429:  # the free plan allows only a few requests a minute
+            raise Busy("The transcript service is busy. Its free plan allows only a few requests a minute. "
+                       "Wait a minute, then try again.")
+        if r.status_code == 404:
+            raise Missing("roic.ai has no record of that company")
         if r.status_code != 200:
             raise RuntimeError(f"roic.ai returned HTTP {r.status_code}: {r.text[:200]}")
         return r.json()
@@ -33,7 +50,12 @@ class RoicClient:
         last_err = None
         for p in prefixes:
             try:
-                data = self._get("/company-events", identifier=f"{p}:{ticker.upper()}", limit=limit)
+                # the SEC writes a share class as BRK-B, and roic.ai writes it as BRK.B
+                data = self._get("/company-events", identifier=f"{p}:{ticker.upper().replace('-', '.')}", limit=limit)
+            except Busy:
+                raise  # trying the next exchange would only spend another request
+            except Missing:
+                continue  # not on this exchange, or not covered at all (funds, for one)
             except RuntimeError as e:
                 last_err = e
                 continue
@@ -51,7 +73,9 @@ class RoicClient:
         """which=0 -> most recent call, 1 -> the one before (free tier max)."""
         calls = self.list_calls(ticker, exchange)
         if not calls:
-            raise RuntimeError(f"No earnings-call transcripts found for {ticker} on roic.ai")
+            raise RuntimeError(f"No earnings call was found for {ticker}. The transcript service covers most US-listed "
+                               "companies, but not funds and not companies that hold no earnings calls. "
+                               "Choose Upload / paste to use a transcript of your own.")
         calls.sort(key=lambda c: c.get("period_end_date") or "", reverse=True)
         call = calls[min(which, len(calls) - 1)]
         raw_id = next((t["id"] for t in call["transcripts"] if t["id"].startswith("trraw_")), None)

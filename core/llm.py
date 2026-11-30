@@ -12,13 +12,32 @@ from dataclasses import dataclass
 import requests
 
 DEFAULT_MODELS = {
+    "anthropic": "claude-haiku-5-5",
+    "gemini": "gemini-3.8-flash",
+}
+# The Fact-Check Agent's verdicts are what the app is about, so it gets the stronger model. Its input is a short
+# evidence sheet, not the whole call, so this costs a few cents a run. The other four agents read the whole call.
+FACTCHECK_MODELS = {
     "anthropic": "claude-sonnet-5-5",
     "gemini": "gemini-3.8-flash",
 }
 
 
+# Haiku 5.5 thinks before it answers, and its thinking counts toward max_tokens. Each agent's max_tokens is the room
+# for its answer, so this much more is added for the thinking. High effort lets it think harder on every agent.
+THINKING_ROOM = 16_000
+EFFORT = "high"
+
+
 class LLMError(RuntimeError):
     pass
+
+
+class Truncated(LLMError):
+    """The model stopped because it hit max_tokens, so the end of its reply is missing."""
+
+    def __init__(self):
+        super().__init__("The model's reply was cut off at the length limit.")
 
 
 @dataclass
@@ -44,19 +63,28 @@ class LLM:
         return self._gemini(system, prompt, max_tokens, json_mode=False)
 
     def json(self, system: str, prompt: str, max_tokens: int = 4000) -> dict | list:
-        """Ask for JSON and parse it; retries once with a repair nudge."""
-        system = system + "\n\nRespond with valid JSON only. No markdown fences, no commentary."
-        raw = (
-            self._anthropic(system, prompt, max_tokens)
-            if self.provider == "anthropic"
-            else self._gemini(system, prompt, max_tokens, json_mode=True)
-        )
+        """Ask for JSON and parse it. A cut-off reply is asked for again with double the room,
+        because a repair pass could only invent the missing part. A complete but malformed
+        reply gets one repair nudge."""
+        system = system + ("\n\nRespond with valid JSON only. No markdown fences, no commentary. In the text you write, "
+                           "do not use em dashes or semicolons. Verbatim quotes are the exception: copy those exactly.")
+        for room in (max_tokens, max_tokens * 2):
+            try:
+                raw = (
+                    self._anthropic(system, prompt, room)
+                    if self.provider == "anthropic"
+                    else self._gemini(system, prompt, room, json_mode=True)
+                )
+                break
+            except Truncated:
+                if room != max_tokens:  # still cut off with double the room: give up with a clear error
+                    raise
         try:
             return parse_json(raw)
         except ValueError:
             repair = (
                 "The text below was supposed to be valid JSON but failed to parse. "
-                "Return the same content as strictly valid JSON only.\n\n" + raw[:20000]
+                "Return the same content as strictly valid JSON only.\n\n" + raw
             )
             raw2 = self.text("You fix malformed JSON.", repair, max_tokens)
             return parse_json(raw2)
@@ -68,14 +96,19 @@ class LLM:
         if self._client is None:
             self._client = anthropic.Anthropic(api_key=self.api_key, timeout=self.timeout)
         try:
-            msg = self._client.messages.create(
+            # streamed, because the SDK refuses a request this large without streaming. Only the finished reply is used.
+            with self._client.messages.stream(
                 model=self.model,
-                max_tokens=max_tokens,
+                max_tokens=max_tokens + THINKING_ROOM,
+                output_config={"effort": EFFORT},
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
-            )
+            ) as stream:
+                msg = stream.get_final_message()
         except Exception as e:  # surface a clean message to the UI
             raise LLMError(f"Claude API error: {e}") from e
+        if msg.stop_reason == "max_tokens":
+            raise Truncated()
         return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
 
     def _gemini(self, system: str, prompt: str, max_tokens: int, json_mode: bool) -> str:
@@ -87,7 +120,11 @@ class LLM:
         }
         if json_mode:
             body["generationConfig"]["responseMimeType"] = "application/json"
-        r = requests.post(url, params={"key": self.api_key}, json=body, timeout=self.timeout)
+        try:
+            r = requests.post(url, params={"key": self.api_key}, json=body, timeout=self.timeout)
+        except requests.RequestException as e:
+            # requests puts the full URL, API key included, in its error text, so keep that off the screen
+            raise LLMError(f"Could not reach Gemini ({type(e).__name__})") from None
         if r.status_code != 200:
             raise LLMError(f"Gemini API error {r.status_code}: {r.text[:300]}")
         data = r.json()
@@ -95,6 +132,8 @@ class LLM:
             parts = data["candidates"][0]["content"]["parts"]
         except (KeyError, IndexError) as e:
             raise LLMError(f"Gemini returned no content: {str(data)[:300]}") from e
+        if data["candidates"][0].get("finishReason") == "MAX_TOKENS":
+            raise Truncated()
         return "".join(p.get("text", "") for p in parts)
 
 

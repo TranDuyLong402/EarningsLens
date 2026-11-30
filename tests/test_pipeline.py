@@ -114,7 +114,217 @@ def test_financials_failure_degrades_gracefully():
     assert final.data["context"]["factcheck"]["checks"][0]["verdict"] == "Unverifiable"
 
 
+def test_no_score_when_no_claim_could_be_tested():
+    llm = FakeLLM()
+    orig = llm.json
+    untested = {"checks": [{"claim": "Record revenue", "verdict": "Unverifiable"}, {"claim": "Adjusted margin", "verdict": "Non-GAAP"}],
+                "credibility_score": 60, "summary": "nothing filed yet"}
+    llm.json = lambda s, p, max_tokens=0: untested if "Fact-Check" in s else orig(s, p)
+    final = list(Orchestrator(llm, FakeSec(), FakeRoic()).run("TEST"))[-1]
+    assert final.data["ok"] and final.data["context"]["factcheck"]["credibility_score"] is None
+
+
 def test_unfiled_quarter_is_flagged():
     fin = {"quarters": [{"period_end": "2025-09-30", "revenue": 1.0}]}
     snap = snapshot(fin, "2025-12-31")
-    assert snap["available"] and not snap["matched_call"] and "not been filed" in snap["note"]
+    assert snap["available"] and not snap["matched_call"] and "not in the SEC's data yet" in snap["note"]
+
+
+def test_costco_shaped_year_keeps_q4():
+    """12/12/12/16-week fiscal years: the 16-week Q4 must still be derived (annual minus 36-week YTD)."""
+    from datetime import date, timedelta
+
+    facts, start = [], date(2024, 9, 2)
+    for vals in ([100, 110, 120, 160], [105, 115, 125, 170]):
+        s, ytd, fy_start = start, 0, start
+        for i, (weeks, v) in enumerate(zip((12, 12, 12, 16), vals)):
+            e = s + timedelta(weeks=weeks, days=-1)
+            ytd += v
+            if i < 3:
+                facts.append({"start": s.isoformat(), "end": e.isoformat(), "val": v, "filed": "2026-10-01"})
+            if i:  # year-to-date (for Q4 this is the only fact, the 10-K's annual figure)
+                facts.append({"start": fy_start.isoformat(), "end": e.isoformat(), "val": ytd, "filed": "2026-10-01"})
+            s = e + timedelta(days=1)
+        start = s
+    derived = set()
+    _, rev = quarterly_series({"facts": {"us-gaap": {"Revenues": {"units": {"USD": facts}}}}}, ["Revenues"], derived)
+    assert list(rev.values()) == [100, 110, 120, 160, 105, 115, 125, 170]
+    assert len(derived) == 2  # only the two Q4s were worked out by subtraction
+    snap = snapshot({"quarters": [{"period_end": e, "revenue": v} for e, v in rev.items()]}, max(rev))
+    assert snap["matched_call"] and snap["prior_period_end"] and snap["year_ago_period_end"]
+
+
+def test_transcript_without_a_date_is_not_called_a_match():
+    fin = {"quarters": [{"period_end": "2025-09-30", "revenue": 1.0}]}
+    snap = snapshot(fin, None)
+    assert snap["available"] and not snap["matched_call"] and "No quarter end date" in snap["note"]
+
+
+def test_derived_q4_eps_is_marked_as_an_estimate():
+    fin = {"quarters": [{"period_end": "2025-12-31", "revenue": 1.0, "eps_diluted": 0.5}],
+           "eps_estimated_ends": ["2025-12-31"]}
+    rows = {r["key"]: r for r in snapshot(fin, "2025-12-31")["rows"]}
+    assert rows["eps_diluted"]["estimated"] is True and rows["revenue"]["estimated"] is False
+
+
+def test_roic_network_error_does_not_show_the_api_key():
+    import pytest
+    import requests
+
+    from data_sources.roic import RoicClient
+
+    class DownSession:
+        def get(self, url, params=None, timeout=0):
+            raise requests.ConnectionError(f"Max retries exceeded with url: {url}?apikey={params['apikey']}")
+
+    with pytest.raises(RuntimeError) as err:
+        RoicClient("SECRET-KEY", session=DownSession()).list_calls("NVDA", "Nasdaq")
+    assert "SECRET-KEY" not in str(err.value)
+
+
+def test_roic_rate_limit_gives_a_plain_message_and_stops_asking():
+    import pytest
+
+    from data_sources.roic import RoicClient
+
+    class BusySession:
+        calls = 0
+
+        def get(self, url, params=None, timeout=0):
+            BusySession.calls += 1
+            return type("R", (), {"status_code": 429, "text": '{"error": "rate_limit_exceeded"}'})()
+
+    with pytest.raises(RuntimeError) as err:
+        RoicClient("KEY", session=BusySession()).list_calls("AAPL", "Nasdaq")
+    assert "Wait a minute" in str(err.value) and "rate_limit" not in str(err.value)
+    assert BusySession.calls == 1  # it does not go on to try the next exchange
+
+
+def test_tags_that_disagree_are_never_blended():
+    def q(year, vals):
+        ends = [f"{year}-03-31", f"{year}-06-30", f"{year}-09-30"]
+        starts = [f"{year}-01-01", f"{year}-04-01", f"{year}-07-01"]
+        return [{"start": s, "end": e, "val": v, "filed": f"{year}-11-01"} for s, e, v in zip(starts, ends, vals)]
+
+    def series(total, subset):
+        return quarterly_series({"facts": {"us-gaap": {"Revenues": {"units": {"USD": total}},
+                                                        "SalesRevenueNet": {"units": {"USD": subset}}}}},
+                                ["Revenues", "SalesRevenueNet"])[1]
+
+    # both tags report 2025 with different numbers, so the result must come from one tag only
+    # (the one with more history), never 2024 from one and 2025 from the other
+    assert list(series(q(2025, [100, 110, 120]), q(2024, [40, 45, 50]) + q(2025, [60, 65, 70])).values()) == \
+        [40, 45, 50, 60, 65, 70]
+    # a clean switch of tag (no quarter reported under both) still backfills the older years
+    assert len(series(q(2025, [100, 110, 120]), q(2024, [80, 85, 90]))) == 6
+
+
+def test_qa_split_ignores_the_operators_opening_mention():
+    from agents.transcript_agent import TranscriptAgent
+
+    text = ("Operator: Welcome. After the remarks there will be a question-and-answer session. "
+            + "Revenue grew this quarter. " * 60
+            + "We will now begin the question-and-answer session. Analyst: What about margins?")
+    prepared, qa = TranscriptAgent._split(text, None)
+    assert qa.startswith("We will now begin") and "Revenue grew" in prepared
+
+
+def test_cut_off_reply_is_asked_again_with_more_room():
+    from core.llm import LLM, Truncated
+
+    class CutOffOnce(LLM):
+        def _anthropic(self, system, prompt, max_tokens):
+            self.rooms = getattr(self, "rooms", []) + [max_tokens]
+            if len(self.rooms) == 1:
+                raise Truncated()
+            return '{"ok": true}'
+
+    llm = CutOffOnce("anthropic", "fake-key")
+    assert llm.json("system", "prompt", max_tokens=100) == {"ok": True} and llm.rooms == [100, 200]
+
+
+def _quarters(vals, year=2025):
+    """Four filed three-month facts for one year, in millions."""
+    spans = [("01-01", "03-31"), ("04-01", "06-30"), ("07-01", "09-30"), ("10-01", "12-31")]
+    return [{"start": f"{year}-{a}", "end": f"{year}-{b}", "val": v * 1e6, "filed": f"{year + 1}-02-01"} for (a, b), v in zip(spans, vals)]
+
+
+def test_a_banks_total_revenue_beats_its_contract_revenue():
+    """American Express and SoFi file both tags for the same quarters. The contract tag is only part of revenue."""
+    from data_sources.sec_edgar import METRICS
+    facts = {"facts": {"us-gaap": {
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": _quarters([10, 11, 12, 13])}},
+        "RevenuesNetOfInterestExpense": {"units": {"USD": _quarters([100, 110, 120, 130])}},
+    }}}
+    tag, series = quarterly_series(facts, METRICS["revenue"])
+    assert tag == "RevenuesNetOfInterestExpense" and series["2025-12-31"] == 130e6
+
+
+def test_revenue_that_stopped_years_ago_is_left_out_not_shown_as_current():
+    """A company that moved its revenue to a tag the app does not know keeps its current profit figures."""
+    from agents.financials_agent import FinancialsAgent
+
+    class OldRevenueSec(FakeSec):
+        def company_facts(self, cik):
+            return {"facts": {"us-gaap": {
+                "Revenues": {"units": {"USD": _quarters([50, 51, 52, 53], year=2020)}},
+                "NetIncomeLoss": {"units": {"USD": _quarters([5, 6, 7, 8])}},
+            }}}
+
+    fin = FinancialsAgent(None, sec=OldRevenueSec()).run({"ticker": "TEST"})["financials"]
+    assert [q["period_end"] for q in fin["quarters"]][-1] == "2025-12-31" and "revenue" not in fin["xbrl_tags"]
+    snap = snapshot(fin, "2025-12-31")
+    rows = {r["key"]: r for r in snap["rows"]}
+    assert snap["matched_call"] and rows["net_income"]["current"] == 8e6 and "revenue" not in rows
+
+
+def test_roic_share_class_ticker_and_unknown_company():
+    """The SEC's BRK-B is roic.ai's BRK.B, and a company roic.ai does not know gets a plain message, not raw JSON."""
+    from data_sources.roic import RoicClient
+
+    class Reply:
+        status_code, text = 404, '{"error":{"code":"resource_missing"}}'
+
+    class Session:
+        asked = []
+
+        def get(self, url, params=None, timeout=0):
+            self.asked.append(params["identifier"])
+            return Reply()
+
+    try:
+        RoicClient("k", Session()).latest_transcript("BRK-B", "NYSE")
+        raise AssertionError("expected an error")
+    except RuntimeError as e:
+        assert "No earnings call was found for BRK-B" in str(e) and "resource_missing" not in str(e)
+    assert Session.asked == ["NYSE:BRK.B", "NASDAQ:BRK.B"]
+
+
+def test_credibility_score_is_worked_out_from_the_verdicts():
+    """Supported counts 1, partially supported half, contradicted 0. Untested claims are left out, and the model's own number is ignored."""
+    llm = FakeLLM()
+    orig = llm.json
+    reply = {"checks": [{"claim": "a", "verdict": "Supported"}, {"claim": "b", "verdict": "Supported"},
+                        {"claim": "c", "verdict": "Supported"}, {"claim": "d", "verdict": "Partially supported"},
+                        {"claim": "e", "verdict": "Contradicted"}, {"claim": "f", "verdict": "Non-GAAP"},
+                        {"claim": "g", "verdict": "Unverifiable"}],
+             "credibility_score": 99, "summary": "ok"}
+    llm.json = lambda s, p, max_tokens=0: reply if "Fact-Check" in s else orig(s, p)
+    final = list(Orchestrator(llm, FakeSec(), FakeRoic()).run("TEST"))[-1]
+    assert final.data["context"]["factcheck"]["credibility_score"] == 70  # (3 + 0.5) / 5 tested
+
+
+def test_fact_check_uses_its_own_model():
+    """The Fact-Check Agent runs on the model it is given. The other agents never send it their work."""
+    class Judge(FakeLLM):
+        asked = []
+
+        def json(self, system, prompt, max_tokens=0):
+            self.asked.append(system.split(".")[0])
+            return super().json(system, prompt, max_tokens)
+
+    main = FakeLLM()
+    orig = main.json
+    main.json = lambda s, p, max_tokens=0: (_ for _ in ()).throw(AssertionError("fact-check went to the main model")) if "Fact-Check" in s else orig(s, p)
+    final = list(Orchestrator(main, FakeSec(), FakeRoic(), factcheck_llm=Judge()).run("TEST"))[-1]
+    assert final.data["ok"] and Judge.asked == ["You are the Fact-Check Agent in an earnings-call analysis pipeline"]
