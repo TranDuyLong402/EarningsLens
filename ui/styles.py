@@ -126,6 +126,11 @@ table.fin { width: 100%; border-collapse: collapse; font-size: 14.5px; color: va
 table.fin th, table.fin td { text-align: right; padding: 9px 12px; border: 0 !important; border-bottom: 1px solid var(--line) !important;
                              font-variant-numeric: tabular-nums; }
 table.fin th { font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+/* the header row stays in view while a long table scrolls past. It tucks 4px under Streamlit Cloud's 60px top bar
+   so no sliver of the rows shows between the two. The line under it is a shadow because a collapsed border
+   does not move with a sticky cell */
+table.fin thead th { position: sticky; top: 3.5rem; z-index: 2; background: #fff; border-bottom: 0 !important;
+                     box-shadow: inset 0 -1px 0 var(--line); }
 table.fin th:first-child, table.fin td:first-child { text-align: left; }
 table.fin tbody tr:last-child td { border-bottom: 0 !important; }
 table.fin td { vertical-align: top; }
