@@ -4,7 +4,8 @@ CSS = """
   --ink: #14213d; --ink-2: #4a5568; --ink-3: #8a94a6; --line: #e6e9ef; --bg-soft: #f6f8fb;
   --accent: #257de0; --good: #0aac23; --warn: #fbb315; --serious: #f18a59; --crit: #dc3c3d;
 }
-.block-container { padding-top: 1.6rem; padding-bottom: 2rem; max-width: 1240px; }
+/* Streamlit Cloud paints a 60px white bar (Fork, GitHub) over the top of the page, so content starts below it */
+.block-container { padding-top: 2.75rem; padding-bottom: 2rem; max-width: 1240px; }
 #MainMenu, footer { visibility: hidden; }
 
 .hero { padding: 6px 0 18px 0; }
