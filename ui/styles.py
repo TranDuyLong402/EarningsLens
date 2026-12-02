@@ -4,7 +4,8 @@ CSS = """
   --ink: #14213d; --ink-2: #4a5568; --ink-3: #8a94a6; --line: #e6e9ef; --bg-soft: #f6f8fb;
   --accent: #257de0; --good: #0aac23; --warn: #fbb315; --serious: #f18a59; --crit: #dc3c3d;
 }
-.block-container { padding-top: 1.6rem; padding-bottom: 2rem; max-width: 1240px; }
+/* Streamlit Cloud paints a 60px white bar (Fork, GitHub) over the top of the page, so content starts below it */
+.block-container { padding-top: 2.75rem; padding-bottom: 2rem; max-width: 1240px; }
 #MainMenu, footer { visibility: hidden; }
 
 .hero { padding: 6px 0 18px 0; }
@@ -125,6 +126,11 @@ table.fin { width: 100%; border-collapse: collapse; font-size: 14.5px; color: va
 table.fin th, table.fin td { text-align: right; padding: 9px 12px; border: 0 !important; border-bottom: 1px solid var(--line) !important;
                              font-variant-numeric: tabular-nums; }
 table.fin th { font-size: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+/* the header row stays in view while a long table scrolls past. It tucks 4px under Streamlit Cloud's 60px top bar
+   so no sliver of the rows shows between the two. The line under it is a shadow because a collapsed border
+   does not move with a sticky cell */
+table.fin thead th { position: sticky; top: 3.5rem; z-index: 2; background: #fff; border-bottom: 0 !important;
+                     box-shadow: inset 0 -1px 0 var(--line); }
 table.fin th:first-child, table.fin td:first-child { text-align: left; }
 table.fin tbody tr:last-child td { border-bottom: 0 !important; }
 table.fin td { vertical-align: top; }
