@@ -406,9 +406,11 @@ button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
       go.click();
     } catch (e) {}
   }
+  let pointed = false;
   async function pointAt() {  // on Was it true: rest the pointer on the picked claim, so its details show
     const d = field.querySelector(".dot.hi");
-    if (!d) return;
+    if (!d || pointed) return;
+    pointed = true;
     await wait(1200);  // the dots are still moving into place
     const p = pointer(document, innerWidth * .9, innerHeight * .9);
     await p.to(d);
