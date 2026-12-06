@@ -9,7 +9,7 @@ EarningsLens takes a stock ticker, pulls the company's latest earnings call and 
 - **Live app:** https://tranduylong402-earningslens-app-bfvpmk.streamlit.app/
 - **Source:** https://github.com/TranDuyLong402/EarningsLens
 - **Demo video:** https://youtu.be/hAl9SWlwBIk (2:51, a full run on Microsoft)
-- **Team:** TODO add the four names
+- **Team:** Tran Tran, Long Tran, Andrei Sim, Hugh Findlay (BNAN 420 Team 3)
 
 ## The problem
 
