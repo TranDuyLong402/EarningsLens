@@ -41,7 +41,6 @@ CSS = """
 /* finished run: one slim line per agent, name on the left and status on the right */
 /* "Or try one" above the example buttons: same type as the Ticker and Transcript labels, nudged up to sit level with them */
 .exlab { font-size: 14px; line-height: 22.4px; color: var(--ink); position: relative; top: -5px; }
-.intro .agent .st { display: none; }   /* nothing has run yet on the landing page, so no status pill */
 .pipe.compact .stage { gap: 6px; }
 .pipe.compact .agent { min-height: 0; padding: 6px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .pipe.compact .agent .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

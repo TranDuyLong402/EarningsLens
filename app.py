@@ -15,6 +15,7 @@ from datetime import date, datetime
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from agents.financials_agent import LABELS, fmt_change, fmt_value
 from core.llm import DEFAULT_MODELS, FACTCHECK_MODELS, LLM, LLMError
@@ -22,11 +23,20 @@ from core.orchestrator import Orchestrator, error_details
 from data_sources.roic import RoicClient
 from data_sources.sec_edgar import SecEdgarClient
 from ui.captcha import captcha_png, new_code
+from ui import stories
 from ui.icons import ICONS
 from ui.styles import CSS
 
 st.set_page_config(page_title="EarningsLens · Earnings Call Analyzer", page_icon=":material/query_stats:", layout="wide")
 st.markdown(CSS, unsafe_allow_html=True)
+
+# A teleprompter for recording the demo video: open ?prompter=1 in a second window and it shows the line for whatever
+# step the walkthroughs are on. The script sits beside the repo, not in it, so on the hosted app this does nothing.
+PROMPTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "demo-prompter.html")
+if st.query_params.get("prompter") and os.path.exists(PROMPTER):
+    with open(PROMPTER, encoding="utf-8") as f:
+        components.html(f.read(), height=900)
+    st.stop()
 
 BLUE, ORANGE, AQUA, RED, GRAY = "#257de0", "#f47230", "#00b894", "#ec4647", "#efefef"
 CHART_FONT = dict(family='"Source Sans", "Source Sans Pro", sans-serif', color="#4a5568", size=13)  # the page's own font
@@ -536,6 +546,17 @@ def show_results(res: dict):
     # and last how the agents got there
     tabs = st.tabs(["Summary", "What they said", "Was it true", "How they sounded", "How the agents worked"])
 
+    # each tab's animated walkthrough, built from this run's output (ui/stories.py). One that ends on its own opens the
+    # next tab that has one, so after a run they play in order
+    vids = [stories.summary(t, rep), stories.said(g), stories.claims(fc.get("checks", [])), stories.sounded(tone),
+            stories.agents(st.session_state.get("pipeline_state", {}), PIPELINE_LAYOUT[1:])]
+
+    def video(tab: int):
+        page = stories.page(vids[tab], tab, next((j for j in range(tab + 1, len(vids)) if vids[j]), -1),
+                            stories.claim_tips(fc.get("checks", [])) if tab == 2 else None)
+        if page:
+            components.html(page, height=480)
+
     def label(text: str):
         """A small grey heading, the same style as the labels on the number tiles."""
         st.markdown(f'<div class="seclab">{text}</div>', unsafe_allow_html=True)
@@ -555,6 +576,7 @@ def show_results(res: dict):
 
     # --- summary
     with tabs[0], st.container(key="brief"):  # the key gives ui/styles.py a class to style the lists by
+        video(0)
         if rep.get("tldr"):
             st.markdown('<div class="tldr"><div class="seclab">Key points</div><ul>'
                         + "".join(f"<li>{html.escape(str(x))}</li>" for x in rep["tldr"]) + "</ul></div>", unsafe_allow_html=True)
@@ -577,6 +599,7 @@ def show_results(res: dict):
 
     # --- what they said
     with tabs[1]:
+        video(1)
         if g.get("headline"):
             label("Headline")
             st.markdown(g["headline"])
@@ -615,6 +638,7 @@ def show_results(res: dict):
 
     # --- was it true: the verdict on each claim, then the filed numbers those verdicts rest on
     with tabs[2]:
+        video(2)
         if fc.get("summary"):
             label("Summary")
             st.markdown(fc["summary"])
@@ -705,6 +729,7 @@ def show_results(res: dict):
 
     # --- how they sounded
     with tabs[3]:
+        video(3)
         if tone.get("tone_shift"):
             label("Script vs. live Q&A")
             st.markdown(tone["tone_shift"])
@@ -761,6 +786,7 @@ def show_results(res: dict):
 
     # --- how the agents worked: the run log, what each agent handed on, then the transcript they read
     with tabs[4]:
+        video(4)
         left, right = st.columns([1.2, 1], gap="large")
         with left:
             lines, at = st.session_state.get("log", []), st.session_state.get("log_secs", [])
@@ -842,10 +868,9 @@ else:
     if st.session_state.get("problems"):  # the run died before it produced any result at all
         st.error("The analysis stopped unexpectedly.")
         error_button("err_run")
-    # the same strip a run draws, in stage order, with each agent's job where its progress message will appear
-    about = {nm: {"status": "waiting", "msg": d} for nm, d in ABOUT.items()}
-    st.markdown('<div class="seclab">How it works</div><div class="intro">' + render_pipeline(about) + "</div>",
-                unsafe_allow_html=True)
+    # how the app works, as the same kind of walkthrough the result tabs have (ui/stories.py)
+    st.markdown('<div class="seclab">How it works</div>', unsafe_allow_html=True)
+    components.html(stories.page(stories.landing(ABOUT)), height=480)
 
 # opens by itself the first time a run reports a problem, and again whenever "Show error details" is clicked
 if st.session_state.get("problems") and not st.session_state.get("problems_seen"):

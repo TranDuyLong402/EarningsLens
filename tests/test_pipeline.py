@@ -328,3 +328,55 @@ def test_fact_check_uses_its_own_model():
     main.json = lambda s, p, max_tokens=0: (_ for _ in ()).throw(AssertionError("fact-check went to the main model")) if "Fact-Check" in s else orig(s, p)
     final = list(Orchestrator(main, FakeSec(), FakeRoic(), factcheck_llm=Judge()).run("TEST"))[-1]
     assert final.data["ok"] and Judge.asked == ["You are the Fact-Check Agent in an earnings-call analysis pipeline"]
+
+
+def test_claims_video_follows_the_verdicts():
+    from ui.stories import claim_tips, claims, page
+    msft = ([{"claim": "Revenue grew", "verdict": "Supported"}] * 9 + [{"claim": "Adjusted EPS", "verdict": "Non-GAAP"}] * 3
+            + [{"claim": "Cloud revenue", "verdict": "Unverifiable"}] * 14
+            + [{"claim": "Capex was $45.2B", "verdict": "Unverifiable", "filed_value": "$39.37B", "explanation": "Finance leases."}])
+    s = claims(msft)
+    assert [len(x["dots"]) for x in s] == [1, 2, 3, 3, 3]
+    assert s[3]["big"]["text"] == "100" and "All 9 matched" in s[3]["say"]
+    assert s[4]["card"]["hd"] == "Capex was $45.2B" and s[4]["dots"][1]["hi"] == 26
+    assert sum(g["count"] for g in s[3]["dots"]) == 27
+    mixed = claims([{"verdict": "Supported"}, {"verdict": "Partially supported"}, {"verdict": "Contradicted", "claim": "X"}])
+    assert mixed[-2]["big"]["text"] == "50" and "1 matched, 1 partly matched and 1 did not" in mixed[-2]["say"]
+    assert mixed[-1]["card"]["chip"] == "Contradicted"
+    assert claims([]) == [] and page([], 2, 3) is None
+    html = page(claims([{"verdict": "Contradicted", "claim": "<!--<script></script>", "filed_value": "1"}]), 2, 3)
+    assert html.count("<script>") == 1 and html.count("</script>") == 1
+    s = claims([{"verdict": "Supported"}, {"verdict": "Contradicted", "claim": "X"}, {"verdict": "Unverifiable"}])
+    rows = [g for g in s[-1]["dots"] if 1 in g["ids"]]  # the picked claim sits in its own row only
+    assert len(rows) == 1 and rows[0]["hi"] == 1 and rows[0]["label"] == "Contradicted"
+    tips = claim_tips([{"claim": "X", "verdict": "Contradicted", "filed_value": None}, {"verdict": "made up"}])
+    assert [(t["verdict"], t["cls"], t["filed"]) for t in tips] == [("Contradicted", "crit", "n/a"), ("Unverifiable", "", "n/a")]
+    s = claims([{"verdict": "Non-GAAP"}, {"verdict": "Unverifiable"}, {"verdict": "made up"}])
+    assert "no credibility score" in s[-1]["say"] and not any(x.get("big") for x in s)
+
+
+def test_videos_for_the_other_tabs():
+    from ui.stories import agents, landing, page, said, sounded, summary
+    s = summary({"company": "TestCo", "fiscal_period": "Q4"}, {"signal": "Positive", "signal_reason": "Why.",
+                                                                "tldr": ["a", "b"], "watch_next_quarter": ["c"]})
+    assert s[0]["big"]["cls"] == "good" and "TestCo Q4 earnings call" in s[0]["say"] and len(s) == 3
+    assert sum(g["count"] for g in landing({})[4]["dots"]) == 24 and page(landing({})).count('"n": 24') == 1
+    assert summary({}, {}) == [] and said({"guidance": 3, "kpis": "x", "claims": None}) == []
+    s = said({"guidance": [{"metric": "Revenue", "low": 172, "high": 178, "unit": "USD millions"}],
+              "kpis": [{"name": "Customers", "value": 1200}], "claims": [{}, {}], "strategic_themes": ["not a row"]})
+    assert [b["text"] for b in s[0]["bars"]] == ["1", "1", "2"] and s[1]["items"][0]["sub"] == "172 to 178 USD millions"
+    assert len(s) == 3 and said({}) == []
+    s = sounded({"prepared_score": 0.6, "qa_score": -0.2, "confidence_label": "Confident",
+                 "themes": [{"theme": "Margins", "score": -0.3}, {"theme": "Demand", "score": 0.7}],
+                 "red_flags": [{"flag": "Headwinds"}], "evasive_answers": []})
+    prep, qa = s[0]["bars"]
+    assert (prep["a"], prep["b"], prep["cls"]) == (0.5, 0.8, "acc") and (qa["a"], qa["b"], qa["cls"]) == (0.4, 0.5, "crit")
+    assert [b["label"] for b in s[1]["bars"]] == ["Demand", "Margins"] and "1 warning sign and 0 answers" in s[2]["say"]
+    state = {"Orchestrator": {"status": "done", "t": 0}, "Transcript Agent": {"status": "done", "t": 10, "msg": "Got it"},
+             "Financials Agent": {"status": "done", "t": 20}, "Tone Agent": {"status": "error", "msg": "Broke"},
+             "Report Agent": {"status": "done", "t": 80}}  # each t is how long that agent took
+    s = agents(state, [["Transcript Agent", "Financials Agent"], ["Tone Agent"], ["Report Agent"]])
+    assert "3 stages" in s[0]["say"] and "100 seconds" in s[0]["say"]
+    assert [(b["label"], b["a"], b["b"]) for b in s[-1]["bars"]] == [
+        ("Transcript", 0, .1), ("Financials", 0, .2), ("Tone", .2, .2), ("Report", .2, 1)]
+    assert s[2]["bars"][-1]["cls"] == "crit" and agents({}, []) == []
